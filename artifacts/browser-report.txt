@@ -1,0 +1,7 @@
+URL: http://127.0.0.1:4190/
+Desktop: 14 chapters, 10 atlas lenses, 3 cases, all demonstrations, research search/filter, paper, source deep links, menu, keyboard presentation, reload verified.
+Mobile 360×844: no horizontal overflow, touch interaction, swipe presentation and reduced motion verified.
+Mobile 390×844: no horizontal overflow, touch interaction, swipe presentation and reduced motion verified.
+Mobile 412×844: no horizontal overflow, touch interaction, swipe presentation and reduced motion verified.
+Mobile 440×844: no horizontal overflow, touch interaction, swipe presentation and reduced motion verified.
+No browser JavaScript errors. Preserved legacy route returns 200.

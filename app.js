@@ -1,207 +1,78 @@
-import { nodes, baseEdges, edges, defaults, initialState, reachable, actions, transition, replay, parseExperiment, guidedActions } from './model.js';
+import { chapters, lenses, cases } from './content.js';
 import { sources, claims } from './research.js';
 
-const $ = selector => document.querySelector(selector);
-const esc = value => String(value).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
-const STORAGE_KEY = 'possibility-framework.experiment.v1';
-let config = { ...defaults }, actionList = [], states = [initialState()], events = [], selectedAgent = 'A', view = 'observer', historyIndex = 0;
-let saveMessage = 'Stored in this browser when available. Export a file for a portable research record.';
-try {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved) ({ config, actionList, states, events } = parseExperiment(saved));
-} catch { saveMessage = 'Local storage unavailable or saved experiment invalid. A fresh experiment is running; file export remains available.'; }
-const current = () => states.at(-1);
-const serialize = () => JSON.stringify({ schema: 'possibility-experiment/v1', config, actions: actionList }, null, 2);
-function persist() {
-  try { localStorage.setItem(STORAGE_KEY, serialize()); saveMessage = 'Experiment saved locally. No account, telemetry, or remote data service.'; }
-  catch { saveMessage = 'Browser storage unavailable. Export this experiment to preserve it.'; }
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const number = n => String(n + 1).padStart(2, '0');
+let current = 0, presenting = false, toastTimer, suppressScrollUntil = performance.now() + 700;
+const store = { get(key) { try { return localStorage.getItem(key); } catch { return null; } }, set(key,value) { try { localStorage.setItem(key,value); } catch { /* Exhibition works without storage. */ } } };
+function toast(text) { $('#toast').textContent = text; $('#toast').style.display = 'block'; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').style.display = 'none', 3500); }
+function field() {
+  return `<div class="field-art" role="img" aria-label="Luminous orbital possibility field: perception, action, and a world becoming"><svg viewBox="0 0 600 600" aria-hidden="true"><defs><radialGradient id="sphere"><stop stop-color="#d9fff0"/><stop offset=".3" stop-color="#8bccbe"/><stop offset="1" stop-color="#283d4c"/></radialGradient><linearGradient id="ring"><stop stop-color="#b9f3d8"/><stop offset="1" stop-color="#b8a6f0"/></linearGradient></defs><g class="orbital"><ellipse class="orbit" cx="300" cy="300" rx="240" ry="95" transform="rotate(-35 300 300)"/><ellipse class="orbit" cx="300" cy="300" rx="230" ry="140" transform="rotate(45 300 300)"/><circle class="star" cx="103" cy="427" r="5"/><circle class="star" cx="489" cy="165" r="4"/></g><g class="orbital reverse"><ellipse class="orbit" cx="300" cy="300" rx="155" ry="250" transform="rotate(25 300 300)"/><circle class="orbit" cx="300" cy="300" r="200" stroke-dasharray="2 12"/><circle class="star" cx="323" cy="56" r="5"/><circle class="star" cx="410" cy="470" r="3"/></g><path d="M75 300h450M300 75v450" stroke="#ffffff12"/><circle cx="300" cy="300" r="90" fill="none" stroke="url(#ring)"/><circle class="core" cx="300" cy="300" r="63" fill="url(#sphere)"/><circle cx="300" cy="300" r="110" fill="none" stroke="#b9f3d830" stroke-dasharray="1 6"/><text x="50" y="252">PERCEPTION</text><text x="422" y="345">ACTION</text><text x="235" y="545">BECOMING</text></svg><span class="field-caption">THE POSSIBLE IS NOT A FIXED HORIZON</span></div>`;
 }
-function execute(action) {
-  try {
-    if (actionList.length >= 500) throw new Error('This experiment reached the 500-action portability limit. Export it, then restart for a new run.');
-    const result = transition(current(), action);
-    actionList.push(action); states.push(result.state); events.push(result.event); historyIndex = states.length - 1;
-    persist(); render();
-  } catch (error) { $('#event-detail').textContent = error.message; }
+function graph(state = 'move') {
+  const reveal = ['discover','learn','create'].includes(state), create = state === 'create';
+  return `<svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="${esc(state)}: ${create ? 'a new connection joins two regions' : reveal ? 'an existing hidden route becomes visible' : 'movement within existing routes'}"><ellipse cx="220" cy="125" rx="180" ry="100" fill="#b9f3d807" stroke="#b9f3d825"/><ellipse cx="574" cy="125" rx="100" ry="100" fill="#b8a6f00a" stroke="#b8a6f030"/><g stroke="#b9f3d870" stroke-width="2"><path d="M100 135L240 65L350 145L100 135" fill="none"/><path d="M240 65L270 210" stroke-dasharray="5 7" opacity="${reveal ? 1 : .16}"/><path d="M350 145L560 95" stroke="${create ? '#b9f3d8' : '#ffffff14'}" stroke-dasharray="${create ? '0' : '3 8'}"/><path d="M560 95L610 180"/></g>${[[100,135,'Here'],[240,65,'Practice'],[350,145,'Threshold'],[270,210,'Hidden route'],[560,95,'Beyond'],[610,180,'Others']].map(([x,y,label],i)=>`<circle cx="${x}" cy="${y}" r="${i===0 ? 12 : 7}" fill="${i===0 ? '#b9f3d8' : '#b8a6f0'}" opacity="${i===3&&!reveal ? .18 : 1}"/><text x="${x}" y="${y-20}" text-anchor="middle">${label}</text>`).join('')}</svg>`;
 }
-const node = id => nodes.find(n => n.id === id);
-const kindNames = { move:'Movement', discover:'Discovery', learn:'Learning', create:'Creation', remove:'Perturbation' };
-function renderField(state, agent) {
-  const actual = reachable(state, agent.id), perceived = reachable(state, agent.id, true);
-  const visibleEdges = edges(state).filter(e => view === 'observer' || agent.known.includes(e.id));
-  const visibleNodes = nodes.filter(n => view === 'observer' || perceived.includes(n.id));
-  const halos = (view === 'observer' ? actual : perceived).map(id => { const n = node(id); return `<circle class="region-halo" cx="${n.x}" cy="${n.y}" r="64"/>`; }).join('');
-  const links = visibleEdges.map(e => {
-    const a = node(e.a), b = node(e.b);
-    return `<path class="graph-edge ${e.created ? 'created' : !agent.known.includes(e.id) ? 'unseen' : ''}" d="M${a.x},${a.y} L${b.x},${b.y}"/>${e.hidden ? '<text class="edge-label" x="385" y="143">HIDDEN TRAIL</text>' : ''}${e.created ? '<text class="edge-label" x="595" y="215">SHARED BRIDGE</text>' : ''}`;
-  }).join('');
-  const legalMoves = actions(state, agent.id).filter(a => a.type === 'move').map(a => a.to);
-  const points = visibleNodes.map(n => {
-    const occupants = state.agents.filter(a => a.position === n.id && (view === 'observer' || perceived.includes(n.id)));
-    const labelY = n.y + 38;
-    const marker = occupants.map((a, i) => `<g transform="translate(${n.x + (occupants.length > 1 ? (i ? 12 : -12) : 0)},${n.y})"><circle class="node-agent" r="17"/><text class="agent-letter" y="4">${a.id}</text></g>`).join('');
-    return `<g class="graph-node" data-node="${n.id}" role="button" tabindex="0" aria-label="${esc(n.label)}${legalMoves.includes(n.id) ? ', move here' : ', inspect'}"><title>${esc(n.function)}${legalMoves.includes(n.id) ? ' — click to move' : ''}</title>${n.id === agent.goal ? `<circle class="goal-ring" cx="${n.x}" cy="${n.y}" r="28"/>` : ''}<circle class="node-circle ${actual.includes(n.id) ? 'visited' : ''}" cx="${n.x}" cy="${n.y}" r="8"/>${marker}<text x="${n.x}" y="${labelY}" text-anchor="middle">${esc(n.label)}</text><text class="node-sub" x="${n.x}" y="${labelY + 15}" text-anchor="middle">${n.id === agent.goal ? 'GOAL' : esc(n.function.toUpperCase())}</text></g>`;
-  }).join('');
-  $('#field').innerHTML = `<svg viewBox="0 0 1000 530" role="group" aria-labelledby="field-title field-desc"><title id="field-title">Agent–environment possibility graph</title><desc id="field-desc">${view === 'observer' ? 'Observer sees all existing paths, including unperceived paths.' : 'Only paths and regions known to the selected agent are shown.'} ${actual.length} physically reachable locations, ${perceived.length} known reachable locations. Solid paths are perceived; dashed paths are hidden. Shaded circles indicate movement reachability under the frozen graph.</desc>${halos}${view === 'observer' && !state.bridgeBuilt ? '<path class="potential-edge" d="M530,200 L750,270"/><text class="edge-label" x="590" y="215">NO CONNECTION</text>' : ''}${links}${points}</svg>`;
-  $('#field').querySelectorAll('[data-node]').forEach(el => {
-    const activate = () => {
-      const id = el.dataset.node;
-      if (legalMoves.includes(id)) execute({ type:'move', agent:agent.id, to:id });
-      else $('#event-detail').textContent = `${node(id).label}: ${node(id).function}. ${id === agent.position ? 'The agent is here.' : 'No currently perceived immediate movement from this position.'}`;
-    };
-    el.addEventListener('click', activate); el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } });
-  });
-}
-function guidance(state) {
-  if (selectedAgent !== 'A') return { text: 'Agent B begins across the gap. After A constructs the bridge, B can cross it. B does not inherit A’s hidden-trail knowledge.' };
-  if (actionList.every((a,i) => JSON.stringify(a) === JSON.stringify(guidedActions[i])) && actionList.length < guidedActions.length) {
-    const action = guidedActions[actionList.length];
-    if (actions(state).some(a => a.type === action.type && a.to === action.to)) {
-      const text = { move: `Move to ${node(action.to ?? 'home').label}. Position changes; the graph does not.`, learn: 'Learn construction at the workshop. This changes capacity, not topology.', discover: 'Explore: reveal the existing trail. Watch perceived reachability expand.', create: 'Now build the bridge. Watch both agents’ physical reachability expand.' }[action.type];
-      return { text, action };
-    }
+const transformDescriptions = {
+  move: ['Movement', 'Position changes. The routes and your capabilities remain the same. Choosing among possibilities is not yet changing their structure.'],
+  discover: ['Discovery', 'An existing route becomes known. The environmental connection predates your recognition; information, not physical connectivity, changes.'],
+  learn: ['Learning', 'Practice changes your capability. The diagram also reveals a route, but the distinctive change is what you can do—not the addition of a physical connection.'],
+  create: ['Construction', 'A material connection now joins previously separated regions. It can support later actions by others, provided they have access. Construction also consumes labor and resources.']
+};
+function exhibit(c) {
+  const label = text => `<div class="exhibit-label"><span>${text}</span><span>TOUCH TO INVESTIGATE</span></div>`;
+  switch(c.mode) {
+    case 'transform': return `<div class="exhibit transform-exhibit">${label('Four changes, not one')}<div class="graph-slot">${graph()}</div><div class="controls">${Object.entries(transformDescriptions).map(([key,[title]])=>`<button data-transform="${key}" aria-pressed="${key==='move'}">${title}</button>`).join('')}</div><p class="explanation" aria-live="polite">${transformDescriptions.move[1]}</p><p class="small">An explanatory diagram, not a measurement of human agency.</p></div>`;
+    case 'perception': return `<div class="exhibit perception-exhibit">${label('Information changes / environment persists')}<div class="graph-slot">${graph()}</div><button class="reveal-route" aria-pressed="false">Notice the hidden route</button><p class="explanation" aria-live="polite">The faint route already exists. Reveal it to change what is noticed, not what is physically there.</p></div>`;
+    case 'affordance': case 'body': return `<div class="exhibit affordance-exhibit">${label(c.mode==='body'?'Embodied relations / not a ranking of people':'An opportunity is a relation')}<svg class="diagram" viewBox="0 0 720 230" role="img" aria-label="A gap and an adjustable supported reach"><path d="M30 170h260v45H30zM430 170h260v45H430z" fill="#b8a6f025" stroke="#b8a6f070"/><path class="reach-arc" d="M230 155Q330 15 450 155" fill="none" stroke="#b9f3d8" stroke-width="3" stroke-dasharray="5 7"/><circle cx="230" cy="145" r="12" fill="#b9f3d8"/><text x="360" y="205" text-anchor="middle">Gap: 2 illustrative units</text><text class="reach-label" x="360" y="42" text-anchor="middle">Supported reach: 1.5 units</text></svg><label class="range-label">Change capability + support<input class="reach-input" type="range" min="10" max="30" value="15" aria-label="Supported reach"><output class="reach-output">1.5</output></label><p class="explanation" aria-live="polite">Not reachable under these conditions. Tools, assistance, fatigue, and design can change the relation.</p><p class="small">A one-dimensional analogy only. Human ability is not a single number. Safer redesign may be better than demanding individual adaptation.</p></div>`;
+    case 'history': return `<div class="exhibit history-exhibit">${label('Chronology versus functional history')}<div class="timeline">${['A mark is made','A record persists','Others consult it','A practice changes'].map((t,i)=>`<button class="time-card ${i===0?'active':''}" data-history="${i}" aria-pressed="${i===0}"><span>0${i+1} / ${['Event','Retention','Transmission','Transformation'][i]}</span><strong>${t}</strong></button>`).join('')}</div><p class="explanation" aria-live="polite">Chronology locates an event. Functional history asks what difference the event makes to later action.</p></div>`;
+    case 'emergence': return `<div class="exhibit emergence-exhibit">${label('A pattern is a beginning, not an explanation')}<div class="emergence-grid" aria-hidden="true">${'<i></i>'.repeat(72)}</div><button class="organize" aria-pressed="false">Reveal an organized pattern</button><p class="explanation" aria-live="polite">These dots follow a predesigned visual rule. Surprise alone is not evidence of emergence.</p><p class="small">Ask: what larger-scale description predicts which outcomes, at what horizon, with what error? This animation supplies no such empirical test.</p></div>`;
+    case 'generative': return `<div class="exhibit generative-exhibit">${label('New arrangements from retained components')}<div class="recipe"><span>Mark</span><b>+</b><span>Surface</span><b>→</b><span class="result">Record</span></div><div class="controls"><button data-recipe="0" aria-pressed="true">Inscription</button><button data-recipe="1" aria-pressed="false">Coordination</button><button data-recipe="2" aria-pressed="false">Institution</button></div><p class="explanation" aria-live="polite">A mark on a persistent surface can become a record when people can interpret and access it. Material combination is not sufficient by itself.</p><p class="small">Three authored illustrations, not an open-ended invention engine.</p></div>`;
+    case 'collective': return `<div class="exhibit collective-exhibit">${label('Shared conditions / unequal access')}<div class="graph-slot">${graph('create')}</div><div class="controls"><button class="access-toggle" aria-pressed="false">Restrict access</button></div><p class="explanation" aria-live="polite">The connection is shared. But physical existence alone does not guarantee permission, accessibility, affordability, or coordinated use.</p></div>`;
+    case 'cases': return `<div class="exhibit">${label('Historical and philosophical case room')}<div class="case-tabs" role="group" aria-label="Choose a case">${cases.map((x,i)=>`<button data-case="${i}" aria-pressed="${i===0}">${['Earthworms','Printing','The notebook'][i]}</button>`).join('')}</div><div class="case-content" aria-live="polite"></div></div>`;
+    case 'research': return `<div class="exhibit">${label('Evidence is not a single category')}<div class="recipe"><span>Concept</span><b>≠</b><span>Model</span><b>≠</b><span class="result">Evidence</span></div><p class="explanation">The literature motivates this exhibition. The synthesis remains a proposal. Formal properties of a toy model do not establish a general law of human agency.</p><a class="pill-link" href="#companion">Inspect claims & primary sources ↗</a></div>`;
+    case 'horizon': return `<div class="exhibit">${label('Carry the inquiry into your world')}<div class="timeline"><div class="time-card"><span>01 / SITUATION</span><strong>What is constrained?</strong></div><div class="time-card"><span>02 / INTERVENTION</span><strong>What can change?</strong></div><div class="time-card"><span>03 / CONSEQUENCE</span><strong>For whom?</strong></div><div class="time-card"><span>04 / ACCOUNTABILITY</span><strong>At whose cost?</strong></div></div><a class="pill-link" href="#companion">Continue with the research ↗</a></div>`;
+    default: return '';
   }
-  const a = state.agents[0];
-  if (!state.config.constructionAllowed) return { text: 'Construction is disabled. Discovery can reveal paths but cannot connect the two regions. Change conditions and restart to compare.' };
-  if (a.materials < state.config.bridgeCost && !state.bridgeBuilt) return { text: 'Materials are below the bridge cost. Reachability is constrained even if construction is learned. Change conditions and restart.' };
-  if (a.position === a.goal) return { text: 'The explorer reached its goal through a created path. Switch to B, remove the bridge, or inspect the functional history.' };
-  const available = actions(state);
-  const special = available.find(a => ['learn','discover','create'].includes(a.type));
-  if (special) return { text: special.label + '. Observe which state variables change.', action: { type:special.type, agent:'A' } };
-  // Route through perceived topology to the next meaningful location.
-  const target = !a.skills.includes('construction') ? 'workshop' : !a.known.includes('grove-ridge') ? 'grove' : !state.bridgeBuilt ? 'ridge' : 'observatory';
-  const queue = [[a.position]], seen = new Set([a.position]);
-  for (let i=0; i<queue.length; i++) {
-    const path = queue[i];
-    if (path.at(-1) === target && path.length > 1) return { text: `Continue toward ${node(target).label} through an existing perceived path.`, action: { type:'move', agent:'A', to:path[1] } };
-    for (const edge of edges(state).filter(e => a.known.includes(e.id))) {
-      const end = path.at(-1), next = edge.a === end ? edge.b : edge.b === end ? edge.a : null;
-      if (next && !seen.has(next)) { seen.add(next); queue.push([...path,next]); }
-    }
-  }
-  return { text: 'The goal is disconnected under current conditions. Inspect the graph, change agent, or restart with another resource budget.' };
 }
-function render() {
-  const state = current(), agent = state.agents.find(a => a.id === selectedAgent), location = node(agent.position);
-  renderField(state, agent);
-  $('#field-caption').textContent = `AGENT ${agent.id} / ${location.label.toUpperCase()}${view === 'agent' ? ' / PERCEIVED FIELD' : ' / OBSERVER FIELD'}`;
-  $('#tick-label').textContent = `t = ${String(state.tick).padStart(2,'0')}`;
-  $('#agent-location').textContent = location.label; $('#agent-function').textContent = location.function;
-  $('.agent-symbol').textContent = agent.id;
-  $('#agent-data').innerHTML = [['Goal',node(agent.goal).label],['Materials',`${agent.materials} units`],['Capabilities',agent.skills.length ? 'Move · construct' : 'Move · explore'],['Memory',`${agent.memory.length} experiences`]].map(([k,v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('');
-  const list = actions(state, agent.id), actualActions = actions(state, agent.id, false);
-  $('#action-count').textContent = String(list.length).padStart(2,'0');
-  $('#actions').innerHTML = list.map((a,i) => `<button data-action="${i}" data-kind="${a.type}"><span>${esc(a.label)}</span><span aria-hidden="true">${a.type === 'create' ? '+' : '↗'}</span></button>`).join('');
-  $('#actions').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-    const { type, agent, to } = list[Number(b.dataset.action)]; execute({ type, agent, ...(to ? {to} : {}) });
-  }));
-  $('#action-hint').textContent = agent.position === 'ridge' && !state.bridgeBuilt ? `Bridge requires construction, ${state.config.bridgeCost} materials, and permission. ${!agent.skills.includes('construction') ? 'Learn at the workshop.' : agent.materials < state.config.bridgeCost ? 'Insufficient materials.' : !state.config.constructionAllowed ? 'Construction is disabled.' : 'All prerequisites met.'}` : 'Click a connected location in the field, or choose an action here.';
-  const metrics = [ [actualActions.length,'ACTUAL ACTIONS','Immediate, rules-permitted'],[list.length,'PERCEIVED ACTIONS','Recognized & feasible'],[reachable(state,agent.id).length,'REACHABLE LOCATIONS','Physical · frozen graph'],[reachable(state,agent.id,true).length,'KNOWN REACHABLE','Perceived · frozen graph'] ];
-  $('#readout').innerHTML = metrics.map(([value,label,note]) => `<div class="metric"><strong>${value}<small> / ${label.includes('LOCATIONS') || label.includes('REACHABLE') ? '7' : 'now'}</small></strong><span>${label}</span><small>${note}</small></div>`).join('');
-  const latest = events.at(-1);
-  $('#event-type').textContent = latest ? kindNames[latest.type].toUpperCase() : 'INITIAL STATE';
-  $('#event-detail').textContent = latest?.detail ?? 'Two disconnected regions. One hidden trail. No bridge. What will change first?';
-  $('#remove-bridge').disabled = !state.bridgeBuilt;
-  $('#storage-status').textContent = saveMessage;
-  const guide = guidance(state); $('#guide-text').textContent = guide.text;
-  $('#guide-next').disabled = !guide.action; $('#guide-next').onclick = () => guide.action && execute(guide.action);
-  renderHistory();
+function chapterHTML(c,i) {
+  if(i===0) return `<section class="chapter opening current" id="opening" aria-labelledby="title-opening"><div class="chapter-inner"><p class="eyebrow">A RESEARCH EXHIBITION / FOURTEEN CONNECTED IDEAS</p><div class="hero-grid"><div><h1 class="hero-title" id="title-opening">Generative<br><em>Reality</em></h1><p class="hero-subtitle">How Action Transforms<br>What Can Exist</p><p class="hero-summary">${c.summary}</p><a class="pill-link" href="#agency">Enter the exhibition <span>↗</span></a></div>${field()}</div><div class="hero-bottom"><span><strong>Not just a different path.</strong>A DIFFERENT SET OF PATHS.</span><span>HUMAN AGENCY<br>EMBODIED EXPERIENCE / SHARED WORLDS</span><span>SCROLL TO EXPLORE ↓<br>OR ENTER PRESENTATION MODE</span></div><details class="opening-note"><summary class="small">About this exhibition and its scope</summary>${c.body.map(t=>`<p class="small">${esc(t)}</p>`).join('')}<p class="small">The full original brief was unavailable. This fourteen-chapter sequence is reconstructed, not a claim to reproduce that text.</p></details></div></section>`;
+  return `<section class="chapter" id="${c.id}" aria-labelledby="title-${c.id}"><div class="chapter-inner"><div class="chapter-head"><div><p class="eyebrow">${esc(c.kicker)}</p><h2 id="title-${c.id}">${esc(c.title)}</h2><span class="chapter-accent">${esc(c.accent)}</span></div><p class="summary">${esc(c.summary)}</p></div>${exhibit(c)}<div class="body-copy">${c.body.map(t=>`<p>${esc(t)}</p>`).join('')}</div><blockquote class="question">${esc(c.question)}</blockquote><div class="source-note"><span>INTELLECTUAL CONNECTIONS /</span>${c.sourceIds.map(id=>`<a href="#source-${id}">${esc(sources.find(s=>s.id===id)?.author || id)}</a>`).join('<span>·</span>')}</div></div></section>`;
 }
-function renderHistory() {
-  historyIndex = Math.min(historyIndex, states.length-1);
-  const state = states[historyIndex], a = state.agents[0];
-  $('#history-slider').max = states.length-1; $('#history-slider').value = historyIndex;
-  $('#history-position').textContent = `t = ${historyIndex} / ${states.length-1}`;
-  $('#history-snapshot').textContent = `A @ ${node(a.position).label} · ${a.skills.join(', ') || 'no construction skill'} · ${a.materials} materials · bridge ${state.bridgeBuilt ? 'present' : 'absent'} · physical reach ${reachable(state).length}/7 · known reach ${reachable(state,'A',true).length}/7`;
-  $('#chronology').innerHTML = [{ tick:0, type:'initial', detail:'Initial conditions: agents at Habitat and Commons.' },...events].map(e => `<div class="history-entry ${historyIndex === e.tick ? 'active' : ''}"><span>t = ${String(e.tick).padStart(2,'0')} · ${e.tick ? 'DURATION 1 MODEL TICK' : 'INITIALIZATION'}</span><button data-history="${e.tick}">${e.tick ? esc(kindNames[e.type]) : 'Initial state'}</button><p>${esc(e.detail)}</p></div>`).join('');
-  $('#functional-history').innerHTML = `<div class="history-entry"><span>STATE S₀</span><p>Disconnected topology / partial knowledge / no construction capability.</p></div>` + events.map(e => {
-    const before = states[e.tick-1], after = states[e.tick];
-    const change = { move:'POSITION CHANGES · TOPOLOGY PRESERVED', discover:'KNOWLEDGE EXPANDS · TOPOLOGY PRESERVED', learn:'CAPABILITY ACQUIRED · TOPOLOGY PRESERVED', create:'TOPOLOGY EXPANDS · MATERIALS DECREASE', remove:'TOPOLOGY CONTRACTS · POSITIONS PRESERVED' }[e.type];
-    return `<div class="history-entry ${historyIndex === e.tick ? 'active' : ''}"><span>S${e.tick-1} → ${esc(change)} → S${e.tick}</span><button data-history="${e.tick}">${esc(kindNames[e.type])} / ${esc(e.agent)}</button><p>A: physical reach ${reachable(before).length} → ${reachable(after).length}; known reach ${reachable(before,'A',true).length} → ${reachable(after,'A',true).length}. B: physical reach ${reachable(before,'B').length} → ${reachable(after,'B').length}.</p></div>`;
-  }).join('');
-  document.querySelectorAll('[data-history]').forEach(b => b.onclick = () => { historyIndex = +b.dataset.history; renderHistory(); });
-}
-$('#agent-select').onchange = e => { selectedAgent=e.target.value; render(); };
-document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { view=b.dataset.view; document.querySelectorAll('[data-view]').forEach(x => x.setAttribute('aria-pressed',String(x===b))); render(); });
-function syncConditions() { $('#materials').value=config.materials; $('#bridge-cost').value=config.bridgeCost; $('#construction').checked=config.constructionAllowed; }
-$('#reset').onclick = () => {
-  try {
-    const next = initialState({ materials:Number($('#materials').value), bridgeCost:Number($('#bridge-cost').value), constructionAllowed:$('#construction').checked });
-    config=next.config; states=[next]; actionList=[]; events=[]; historyIndex=0; selectedAgent='A'; $('#agent-select').value='A'; persist(); render();
-  } catch(e) { $('#storage-status').textContent=e.message; }
-};
-$('#remove-bridge').onclick = () => execute({ type:'remove' });
-$('#export').onclick = () => {
-  const url=URL.createObjectURL(new Blob([serialize()],{type:'application/json'})); const a=document.createElement('a'); a.href=url; a.download='possibility-experiment.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
-};
-$('#import').onchange = async e => {
-  const file=e.target.files[0]; if(!file)return;
-  try {
-    if(file.size>1_000_000) throw new Error('Experiment file exceeds 1 MB.');
-    const result=parseExperiment(await file.text()); ({config,actionList,states,events}=result); historyIndex=states.length-1; syncConditions(); persist(); render();
-  } catch(error) { $('#storage-status').textContent=`Import rejected: ${error.message} Current experiment preserved.`; }
-  e.target.value='';
-};
-$('#history-slider').oninput = e => { historyIndex=+e.target.value; renderHistory(); };
-$('#history-start').onclick = () => { historyIndex=0; renderHistory(); };
-$('#history-live').onclick = () => { historyIndex=states.length-1; renderHistory(); };
+function atlasHTML(){return `<section class="atlas" id="atlas" aria-labelledby="atlas-title"><div class="atlas-inner"><p class="eyebrow">AN INTELLECTUAL ATLAS / TEN CONNECTED LENSES</p><h2 id="atlas-title">No single discipline.<br>One shared question.</h2><div class="atlas-layout"><div class="lens-grid">${lenses.map((l,i)=>`<button class="lens" data-lens="${i}" aria-pressed="${i===0}"><span>${number(i)}</span>${esc(l.title)}</button>`).join('')}</div><article class="lens-detail" aria-live="polite"></article></div></div></section>`;}
+function companionHTML(){return `<section class="companion" id="companion" aria-labelledby="companion-title"><p class="eyebrow">THE RESEARCH COMPANION / ARGUMENTS OPEN TO REVISION</p><h2 id="companion-title">Beautiful ideas need<br>precise boundaries.</h2><p class="companion-intro">Read the source lineage, inspect claims, and distinguish literature support from model-specific consequences. No new empirical findings are reported. “Established” below means a formal consequence within the original model’s assumptions—not a universal fact about people.</p><p class="small">Supported = motivated by cited literature; Candidate = testable proposal; Rejected = unwarranted inference; Unknown = unmeasured. The original paper discusses a technical model; the exhibition itself is not that simulation.</p><div class="research-tools"><input id="research-search" type="search" placeholder="Search claims and sources…" aria-label="Search research"><select id="research-filter" aria-label="Filter claim status"><option>All statuses</option>${[...new Set(claims.map(c=>c.status))].map(s=>`<option>${s}</option>`).join('')}</select></div><p id="research-count" class="small" role="status"></p><div class="claims"></div><h3>Primary sources & competing explanations</h3><div class="source-list">${sources.map(s=>`<details id="source-${s.id}" data-search="${esc((s.title+' '+s.author+' '+s.connection).toLowerCase())}"><summary>${esc(s.title)}<small>${esc(s.author)} · ${s.year || 'Undated'}</small></summary><p>${esc(s.connection)}</p><p><strong>Scope:</strong> ${esc(s.caution)}</p><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">Open primary source ↗</a></details>`).join('')}</div><details class="paper" id="paper"><summary>The foundational working paper</summary><p class="small">Preserved from the Possibility Framework. A technical research draft, not a peer-reviewed validation of this exhibition.</p><a class="pill-link" href="docs/paper.md" download>Download the paper (.md) ↓</a><article id="paper-content"></article></details><p class="small">No tracking, remote fonts, accounts, or runtime dependencies. Progress stays on this device when browser storage is available. <a href="legacy/index.html">Explore the preserved original instrument ↗</a></p></section>`;}
+$('#main').innerHTML = chapters.map((c,i)=>chapterHTML(c,i)+(i===5?atlasHTML():'')).join('')+companionHTML();
+$('#chapter-links').innerHTML=chapters.map((c,i)=>`<a href="#${c.id}"><span>${number(i)}</span>${esc(c.title)}</a>`).join('')+'<a href="#atlas"><span>↗</span>Intellectual atlas</a>';
 
-const lenses = [
-  ['Description','What exists?','An inventory is a starting description, not an explanation of agency.','Seven locations, five initial connections, two agents, finite materials.','Description constrains function; observation revises description.'],
-  ['Function','What capacities are operating?','A functional account asks what a system does in a particular context.','Moving, exploring, learning, building, and maintaining shared access.','Function depends on state and agent–environment relations.'],
-  ['State','What is the current configuration?','A state includes the agent and environment, not just a position on the map.','Position + knowledge + skills + materials + graph topology.','Identical positions can support different future actions.'],
-  ['Affordance','What can this agent do here?','In this model, affordances are operationalized as immediately executable actions under declared rules.','Building requires the ridge, a construction skill, permission, and enough material.','Do not conflate an action with a distant reachable location.'],
-  ['Perception','Which possibilities are recognized?','Knowledge can be incomplete. This first model excludes false-positive beliefs.','The Grove–Ridge trail exists before A discovers it.','Discovery changes known reachability without changing physical topology.'],
-  ['Selection','Which possibility is chosen?','The user selects actions. This is not an autonomous learned policy or active-inference implementation.','Choose a detour to the workshop rather than moving directly toward the ridge.','Goals orient selection; constraints can prevent a preferred action.'],
-  ['Transition','What does action change?','A transition updates state using deterministic, inspectable rules.','Movement changes position; learning adds a skill; construction spends material and adds an edge.','Chronological ticks order transitions but do not explain them.'],
-  ['Transformation','How does the possibility structure change?','Physical topology, recognized topology, and capabilities are distinct transformation targets.','A bridge connects two previously disconnected components. Its removal contracts access.','Expanded access need not mean more resources or more immediate choices.'],
-  ['Generativity','What new possibilities can be produced?','Here, generativity is limited to a predefined bridge action. Open-ended invention is not implemented.','A creates a public edge that B can also traverse, despite different knowledge.','Shared infrastructure is not by itself collective cognition.'],
-  ['Recursion','How do changes affect what generates possibilities next?','Past modifications can alter later feasible actions and perceptions. Recursive self-modification is a research question, not a demonstrated result.','The bridge changes later routes; materials spent creating it constrain reconstruction.','State → action → environment → future action. This is feedback, not a universal hierarchy.']
-];
-function selectLens(index) {
-  const [title,question,description,example,feedback]=lenses[index];
-  $('#atlas-detail').innerHTML=`<span class="eyebrow">LENS ${String(index+1).padStart(2,'0')} / CANDIDATE ARCHITECTURE</span><h2>${title}</h2><p><strong>${question}</strong></p><p>${description}</p><div class="example">IN THE EXPERIMENT<br>${example}</div><p class="muted">↳ ${feedback}</p><a href="#experiment">Return to the working model ↗</a>`;
-  document.querySelectorAll('[data-lens]').forEach(b => { b.classList.toggle('active',+b.dataset.lens===index); b.setAttribute('aria-pressed',String(+b.dataset.lens===index)); });
-}
-$('#atlas-nodes').innerHTML=lenses.map((l,i)=>`<button data-lens="${i}"><span>${String(i+1).padStart(2,'0')}</span>${l[0]}<span>${i===9?'↺':'↓'}</span></button>`).join('');
-document.querySelectorAll('[data-lens]').forEach(b=>b.onclick=()=>selectLens(+b.dataset.lens)); selectLens(0);
-const statuses=['All','Established','Supported','Candidate','Speculative','Rejected','Unknown'];
-const allClaims=[...claims,{status:'Speculative',claim:'Agents may create reusable mechanisms that generate further mechanisms, beyond predefined construction rules.',test:'Specify a novelty reference class, mechanism grammar, transfer task, and resource budget. This demonstration cannot test open-ended generativity.',sourceIds:['innovation','emergence']}];
-function renderClaims(filter='All') {
-  $('#evidence-filters').innerHTML=statuses.map(s=>`<button class="${s===filter?'active':''}" aria-pressed="${s===filter}" data-filter="${s}">${s}</button>`).join('');
-  document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>renderClaims(b.dataset.filter));
-  $('#claims').innerHTML=allClaims.filter(c=>filter==='All'||c.status===filter).map(c=>`<article class="claim"><span class="status">${c.status.toUpperCase()}</span><div><h3>${esc(c.claim)}</h3><p><strong>Test / challenge:</strong> ${esc(c.test)}</p>${c.sourceIds.map(id=>`<a href="#source-${id}" data-source-link="${id}">[${esc(id)}]</a>`).join('')}</div></article>`).join('');
-  document.querySelectorAll('[data-source-link]').forEach(a=>a.onclick=e=>{e.preventDefault();document.getElementById(`source-${a.dataset.sourceLink}`).scrollIntoView({block:'start'});});
-}
-renderClaims();
-$('#sources').innerHTML=sources.map(s=>`<article class="source" id="source-${s.id}"><span class="source-meta">${esc(s.author)} / ${s.year}</span><h3>${esc(s.title)}</h3><p>${esc(s.connection)}</p><p class="caution"><strong>Scope & limits:</strong> ${esc(s.caution)}</p><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">Primary source ↗</a></article>`).join('');
+$$('.transform-exhibit').forEach(el=>$$('[data-transform]',el).forEach(btn=>btn.addEventListener('click',()=>{const key=btn.dataset.transform;$('.graph-slot',el).innerHTML=graph(key);$('.explanation',el).textContent=transformDescriptions[key][1];$$('[data-transform]',el).forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));})));
+$$('.reveal-route').forEach(btn=>btn.addEventListener('click',()=>{const el=btn.closest('.exhibit'),on=btn.getAttribute('aria-pressed')!=='true';btn.setAttribute('aria-pressed',String(on));btn.textContent=on?'Hide the noticed route':'Notice the hidden route';$('.graph-slot',el).innerHTML=graph(on?'discover':'move');$('.explanation',el).textContent=on?'Your information changed. The route was physically present before you noticed it. Perception can also be mistaken; this diagram intentionally omits false positives.':'The faint route already exists. Reveal it to change what is noticed, not what is physically there.';}));
+$$('.reach-input').forEach(input=>input.addEventListener('input',()=>{const el=input.closest('.exhibit'),v=Number(input.value)/10,on=v>=2;$('.reach-output',el).textContent=v.toFixed(1);$('.reach-label',el).textContent=`Supported reach: ${v.toFixed(1)} units`;$('.reach-arc',el).style.opacity=on?'1':'.3';$('.explanation',el).textContent=on?'Reachable in this simplified relation. The gap did not change; capability or support did. The same environment does not offer everyone identical actions.':'Not reachable under these conditions. Tools, assistance, fatigue, and design can change the relation.';}));
+const historyTexts=['Chronology locates an event. Functional history asks what difference the event makes to later action.','Persistence makes a previous action available as a resource. A record can survive the person or moment that produced it.','Consultation changes whose action the record can support. Access and interpretation are necessary; mere storage is not shared knowledge.','A maintained practice can organize future activity. Persistence can also preserve exclusion and error. Functional consequence is not automatic progress.'];
+$$('[data-history]').forEach(btn=>btn.addEventListener('click',()=>{const el=btn.closest('.exhibit');$$('[data-history]',el).forEach(b=>{b.classList.toggle('active',b===btn);b.setAttribute('aria-pressed',String(b===btn));});$('.explanation',el).textContent=historyTexts[Number(btn.dataset.history)];}));
+$('.organize').addEventListener('click',e=>{const btn=e.currentTarget,on=btn.getAttribute('aria-pressed')!=='true';btn.setAttribute('aria-pressed',String(on));$('.emergence-grid').classList.toggle('organized',on);btn.textContent=on?'Return to unorganized display':'Reveal an organized pattern';$('.explanation',btn.closest('.exhibit')).textContent=on?'A visible pattern now appears. It is authored CSS, not a self-organizing experiment. Naming a pattern does not yet explain how it arises or what it predicts.':'These dots follow a predesigned visual rule. Surprise alone is not evidence of emergence.';});
+const recipes=[['Mark','Surface','Record','A mark on a persistent surface can become a record when people can interpret and access it. Material combination is not sufficient by itself.'],['Record','Shared convention','Coordination','A shared notation can support coordination when people learn and trust its conventions. Disagreement and exclusion remain possible.'],['Coordination','Maintained rules','Institution','Coordinated practice may become institutionalized through maintained rules, roles, and enforcement. Institutions can enable action and restrict it.']];
+$$('[data-recipe]').forEach(btn=>btn.addEventListener('click',()=>{const el=btn.closest('.exhibit'),r=recipes[Number(btn.dataset.recipe)];$('.recipe',el).innerHTML=`<span>${r[0]}</span><b>+</b><span>${r[1]}</span><b>→</b><span class="result">${r[2]}</span>`;$('.explanation',el).textContent=r[3];$$('[data-recipe]',el).forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));}));
+$('.access-toggle').addEventListener('click',e=>{const btn=e.currentTarget,on=btn.getAttribute('aria-pressed')!=='true';btn.setAttribute('aria-pressed',String(on));btn.textContent=on?'Restore shared access':'Restrict access';$('.graph-slot',btn.closest('.exhibit')).innerHTML=graph(on?'move':'create');$('.explanation',btn.closest('.exhibit')).textContent=on?'The physical connection remains, but permission is withdrawn in this scenario. Effective access can contract without destroying infrastructure. The faded line indicates unavailable access, not demolition.':'The connection is shared. But physical existence alone does not guarantee permission, accessibility, affordability, or coordinated use.';});
+function setCase(i){const c=cases[i];$('.case-content').innerHTML=`<h3>${esc(c.title)}</h3><p class="small">${esc(c.period)}</p>${[['Before',c.before],['Action',c.action],['What changes',c.after]].map(([t,p])=>`<div><h4>${t}</h4><p>${esc(p)}</p></div>`).join('')}<div class="case-limit"><p><strong>Boundary:</strong> ${esc(c.limit)}</p><a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.source)} ↗</a></div>`;$$('[data-case]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.case)===i)));}
+$$('[data-case]').forEach(btn=>btn.addEventListener('click',()=>setCase(Number(btn.dataset.case))));setCase(0);
+function setLens(i){const l=lenses[i];$('.lens-detail').innerHTML=`<p class="eyebrow">LENS ${number(i)} / 10</p><h3>${esc(l.title)}</h3><p>${esc(l.description)}</p><p>${esc(l.connection)}</p><a href="#${l.chapter}">Follow this connection ↗</a>`;$$('[data-lens]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.lens)===i)));}
+$$('[data-lens]').forEach(btn=>btn.addEventListener('click',()=>setLens(Number(btn.dataset.lens))));setLens(0);
+function filterResearch(){const query=$('#research-search').value.trim().toLowerCase(),status=$('#research-filter').value;const filtered=claims.filter(c=>(status==='All statuses'||c.status===status)&&(c.claim+' '+c.test).toLowerCase().includes(query));$('.claims').innerHTML=filtered.map(c=>`<article class="claim"><span class="status">${esc(c.status)}</span><h3>${esc(c.claim)}</h3><p><strong>What would test this?</strong> ${esc(c.test)}</p><div class="source-note">${c.sourceIds.map(id=>`<a href="#source-${id}">${esc(id)}</a>`).join(' · ')}</div></article>`).join('');let count=0;$$('.source-list details').forEach(el=>{el.hidden=!el.dataset.search.includes(query);if(!el.hidden)count++;});$('#research-count').textContent=`${filtered.length} of ${claims.length} claims · ${count} of ${sources.length} sources`;}
+$('#research-search').addEventListener('input',filterResearch);$('#research-filter').addEventListener('change',filterResearch);filterResearch();
+$('#paper').addEventListener('toggle',async()=>{if(!$('#paper').open||$('#paper-content').textContent)return;try{const response=await fetch('docs/paper.md');if(!response.ok)throw new Error();const text=await response.text();$('#paper-content').innerHTML=`<pre>${esc(text)}</pre>`;}catch{$('#paper-content').textContent='The paper could not load. Use the download link or try again.';}});
 
-// Render local Markdown as text-first paragraphs. No raw HTML execution or remote dependencies.
-async function loadPaper() {
-  try {
-    const response=await fetch('docs/paper.md'); if(!response.ok)throw new Error('Local paper not found.');
-    const text=await response.text();
-    $('#paper-content').innerHTML=text.split(/\r?\n\s*\r?\n/).map(block=>{
-      const match=block.match(/^(#{1,3})\s+([^\n]+)$/); if(match)return `<h${match[1].length}>${esc(match[2])}</h${match[1].length}>`;
-      if(block.startsWith('```'))return `<pre>${esc(block.replace(/^```[^\n]*\n?|```$/g,''))}</pre>`;
-      return `<p>${esc(block).replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')}</p>`;
-    }).join('');
-  } catch { $('#paper-content').innerHTML='<p>Serve this project with npm start to read the local paper here, or use the download above.</p>'; }
-}
-loadPaper();
-const slides=[
-  ['THE ORGANIZING QUESTION','Can an agent change more than its position?','Under what conditions can it transform the structure of the state space accessible to itself and others?','POSITION ≠ POSSIBILITY STRUCTURE'],
-  ['THE PROBLEM','A date tells us when. Not what became possible.','Chronological time remains essential metadata. Functional history foregrounds configurations, perturbations, and adaptations.','STATE A → PERTURBATION → STATE B → ADAPTATION'],
-  ['THE PROPOSED ARCHITECTURE','Agency is relational. And recursive.','Description, function, state, affordance, perception, selection, transition, transformation, generativity, recursion: ten analytical lenses, not a universal ladder.','AGENT ↔ ENVIRONMENT → FUTURE AFFORDANCES'],
-  ['THREE DIFFERENT CHANGES','Choose. Discover. Create.','Movement traverses an existing perceived path. Discovery reveals one that already exists. Construction adds a connection absent from the current physical graph.','Δ POSITION / Δ KNOWLEDGE / Δ TOPOLOGY'],
-  ['LIVE DEMONSTRATION','Build the connection. Watch the future change.','Run the guided experiment. Learn at the workshop, discover the hidden trail, construct the bridge, and switch to agent B. Remove the bridge to test contraction.','TWO COMPONENTS → SHARED BRIDGE → SHARED ACCESS'],
-  ['THE SCIENTIFIC BOUNDARY','A working model is not evidence of a universal theory.','Affordances, learning, environmental modification, and extended cognition have substantial intellectual lineages. This candidate synthesis needs comparative tests.','MODEL ASSUMPTIONS ≠ EMPIRICAL OBSERVATIONS'],
-  ['THE NEXT TEST','Does this representation help anyone reason better?','Compare chronology-only and functional-history interfaces with identical information. Measure distinction accuracy, intervention predictions, and planning performance. Report null results.','PREREGISTER → COMPARE → CHALLENGE → REVISE']
-];
-let slideIndex=0;
-function renderSlide(){const [label,title,text,diagram]=slides[slideIndex];$('#slide').innerHTML=`<span class="eyebrow">${label}</span><h2>${title}</h2><p>${text}</p><div class="slide-diagram">${diagram}</div>${slideIndex===4?'<button id="slide-demo">Open the live experiment ↗</button>':''}`;$('#slide-number').textContent=`${slideIndex+1} / ${slides.length}`;$('#slide-prev').disabled=slideIndex===0;$('#slide-next').disabled=slideIndex===slides.length-1;if($('#slide-demo'))$('#slide-demo').onclick=()=>{$('#presentation').close();location.hash='experiment';};}
-$('#presentation-open').onclick=()=>{renderSlide();$('#presentation').showModal();};$('#presentation-close').onclick=()=>$('#presentation').close();
-$('#slide-prev').onclick=()=>{if(slideIndex>0){slideIndex--;renderSlide();}};$('#slide-next').onclick=()=>{if(slideIndex<slides.length-1){slideIndex++;renderSlide();}};
-$('#presentation').addEventListener('keydown',e=>{if(e.key==='ArrowRight')$('#slide-next').click();if(e.key==='ArrowLeft')$('#slide-prev').click();});
-function route(){let id=location.hash.slice(1)||'experiment';if(!['experiment','atlas','history','research','paper'].includes(id))id='experiment';document.querySelectorAll('.page').forEach(p=>p.hidden=p.id!==id);document.querySelectorAll('[data-tab]').forEach(a=>{a.classList.toggle('active',a.dataset.tab===id);if(a.dataset.tab===id)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});}
-window.addEventListener('hashchange',route);syncConditions();historyIndex=states.length-1;render();route();
+function update(index){current=Math.max(0,Math.min(chapters.length-1,index));$('#chapter-count').textContent=`${number(current)} / ${chapters.length}`;$('#chapter-name').textContent=chapters[current].kicker.split(' / ')[1]||chapters[current].title;$('#progress-bar').style.width=`${(current+1)/chapters.length*100}%`;$('#previous').disabled=current===0;$('#next').disabled=current===chapters.length-1;$$('.chapter').forEach((el,i)=>el.classList.toggle('current',i===current));store.set('generative-reality.chapter',chapters[current].id);}
+function go(index){suppressScrollUntil=performance.now()+900;update(index);const id=chapters[current].id;if(location.hash!==`#${id}`)history.pushState(null,'',`#${id}`);document.getElementById(id).scrollIntoView({behavior:presenting?'instant':'smooth'});}
+function followHash(){suppressScrollUntil=performance.now()+900;const id=decodeURIComponent(location.hash.slice(1)),index=chapters.findIndex(c=>c.id===id);if(index>=0){update(index);requestAnimationFrame(()=>document.getElementById(id).scrollIntoView({behavior:'instant'}));}else if(id){if(presenting)setPresent(false);const el=document.getElementById(id);if(el){if(el.tagName==='DETAILS'){el.hidden=false;el.open=true;}requestAnimationFrame(()=>el.scrollIntoView({behavior:'instant'}));}}}
+$('#previous').addEventListener('click',()=>go(current-1));$('#next').addEventListener('click',()=>go(current+1));
+function setPresent(on){presenting=on;document.body.classList.toggle('presenting',on);$('#present').setAttribute('aria-pressed',String(on));$('#present').textContent=on?'Exit presentation ×':'Present ↗';if(on){update(current);document.getElementById(chapters[current].id).scrollIntoView({behavior:'instant'});if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{});}else if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});}
+$('#present').addEventListener('click',()=>setPresent(!presenting));document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&presenting)setPresent(false);});
+$('#menu').addEventListener('click',()=>{$('#contents').showModal();$('#menu').setAttribute('aria-expanded','true');});$('#close-menu').addEventListener('click',()=>$('#contents').close());$('#contents').addEventListener('close',()=>$('#menu').setAttribute('aria-expanded','false'));$$('#contents a').forEach(a=>a.addEventListener('click',()=>$('#contents').close()));
+document.addEventListener('keydown',e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)||$('#contents').open)return;if(e.key==='Escape'&&presenting)setPresent(false);if(presenting&&['ArrowRight','ArrowDown','PageDown','ArrowLeft','ArrowUp','PageUp'].includes(e.key)){e.preventDefault();go(current+(['ArrowRight','ArrowDown','PageDown'].includes(e.key)?1:-1));}});
+let touch=null;document.addEventListener('touchstart',e=>{if(!presenting||e.target.closest('button,input,a,select'))return;touch={x:e.changedTouches[0].clientX,y:e.changedTouches[0].clientY};},{passive:true});document.addEventListener('touchend',e=>{if(!touch||!presenting)return;const dx=e.changedTouches[0].clientX-touch.x,dy=e.changedTouches[0].clientY-touch.y;touch=null;if(Math.abs(dx)>65&&Math.abs(dx)>Math.abs(dy)*1.5)go(current+(dx<0?1:-1));},{passive:true});
+$('#share').addEventListener('click',async()=>{const url=new URL(location.href);url.hash=chapters[current].id;try{if(navigator.share)await navigator.share({title:`Generative Reality — ${chapters[current].title}`,url:url.href});else{await navigator.clipboard.writeText(url.href);toast('Chapter link copied');}}catch(e){if(e.name!=='AbortError')toast('Share this address: '+url.href);}});
+window.addEventListener('hashchange',followHash);window.addEventListener('popstate',followHash);
+let scheduled=false;window.addEventListener('scroll',()=>{if(presenting||scheduled||performance.now()<suppressScrollUntil)return;scheduled=true;requestAnimationFrame(()=>{scheduled=false;const candidates=$$('.chapter').map((el,i)=>({i,top:el.getBoundingClientRect().top}));const active=candidates.filter(c=>c.top<innerHeight*.45).at(-1);if(active&&active.i!==current){update(active.i);history.replaceState(null,'',`#${chapters[current].id}`);}});},{passive:true});
+if(location.hash)followHash();else{const saved=store.get('generative-reality.chapter'),index=chapters.findIndex(c=>c.id===saved);if(index>0){update(index);history.replaceState(null,'',`#${saved}`);followHash();toast('Resumed where you left off');}else update(0);}
